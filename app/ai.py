@@ -29,7 +29,11 @@ MODEL = os.environ.get("ANTHROPIC_MODEL", "claude-sonnet-5-5")
 
 
 def _client():
-    key = os.environ.get("ANTHROPIC_API_KEY")
+    # Tolerate common paste mistakes in the Render dashboard: surrounding spaces/newlines,
+    # quotes, or a pasted "ANTHROPIC_API_KEY=" prefix. Never logged or returned.
+    key = (os.environ.get("ANTHROPIC_API_KEY") or "").strip().strip('"').strip("'").strip()
+    if key.upper().startswith("ANTHROPIC_API_KEY="):
+        key = key.split("=", 1)[1].strip()
     if not key:
         raise HTTPException(status_code=503, detail="Online AI isn't configured on the server (no API key).")
     try:
@@ -503,8 +507,13 @@ def ai_health(check: int = 0):
     """ai_configured = a key is set. With ?check=1, also make a 1-token call so the admin can see
     whether the key actually WORKS (valid, has credit, model exists) — the answer to "why is OCR
     failing?" without reading server logs. Sends no patient data."""
-    out = {"ai_configured": bool(os.environ.get("ANTHROPIC_API_KEY")), "model": MODEL,
-           "time": dt.datetime.utcnow().isoformat() + "Z"}
+    raw = os.environ.get("ANTHROPIC_API_KEY") or ""
+    k = raw.strip().strip('"').strip("'").strip()
+    out = {"ai_configured": bool(k), "model": MODEL,
+           "time": dt.datetime.utcnow().isoformat() + "Z",
+           # Shape hints only — never the key. Helps spot a truncated or wrong paste.
+           "key_hint": {"length": len(k), "starts_with_sk_ant": k.startswith("sk-ant-"),
+                        "had_extra_spaces_or_quotes": raw != k}}
     if check:
         if not out["ai_configured"]:
             out.update(ok=False, message="No ANTHROPIC_API_KEY set on the server.")
