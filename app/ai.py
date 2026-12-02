@@ -513,6 +513,7 @@ def ai_health(check: int = 0):
            "time": dt.datetime.utcnow().isoformat() + "Z",
            # Shape hints only — never the key. Helps spot a truncated or wrong paste.
            "key_hint": {"length": len(k), "starts_with_sk_ant": k.startswith("sk-ant-"),
+                        "ends_with": k[-4:] if len(k) > 20 else "",  # same 4 chars the Anthropic console shows
                         "had_extra_spaces_or_quotes": raw != k}}
     if check:
         if not out["ai_configured"]:
