@@ -39,6 +39,28 @@ def _client():
     return Anthropic(api_key=key)
 
 
+def _explain(e: Exception, prefix: str = "AI request failed") -> str:
+    """Turn an Anthropic SDK error into a sentence a clinician/admin can act on."""
+    raw = str(e)
+    low = raw.lower()
+    status = getattr(e, "status_code", None)
+    if status == 401 or "x-api-key" in low or "authentication" in low:
+        return ("AI key rejected — the server's ANTHROPIC_API_KEY is invalid, revoked or expired. "
+                "Admin: create a new key at console.anthropic.com and paste it into Render → "
+                "cerebro-sync → Environment.")
+    if "credit balance" in low or "billing" in low:
+        return "AI unavailable — the Anthropic account has run out of credit. Admin: add credit at console.anthropic.com → Billing."
+    if status == 403 or "permission" in low:
+        return "AI key lacks permission for this model. Admin: check the key's workspace at console.anthropic.com."
+    if status == 404 or "not_found" in low or "model:" in low:
+        return f"AI model '{MODEL}' not found. Admin: set ANTHROPIC_MODEL in Render to a current model."
+    if status == 429 or "rate limit" in low or "rate_limit" in low:
+        return "AI is busy (rate limit). Please try again in a minute."
+    if status in (500, 529) or "overloaded" in low:
+        return "AI service is temporarily overloaded. Please try again shortly."
+    return f"{prefix}: {raw}"
+
+
 def _complete(system: str, user: str, max_tokens: int = 1500) -> str:
     client = _client()
     try:
@@ -50,7 +72,7 @@ def _complete(system: str, user: str, max_tokens: int = 1500) -> str:
         )
     except Exception as e:
         # Surface a readable error (e.g. credit/balance, rate limit) to the app.
-        raise HTTPException(status_code=502, detail=f"AI request failed: {e}")
+        raise HTTPException(status_code=502, detail=_explain(e))
     parts = []
     for block in (msg.content or []):
         if getattr(block, "type", None) == "text":
@@ -242,7 +264,7 @@ async def ocr(image: UploadFile = File(...)):
             ]}],
         )
     except Exception as e:
-        raise HTTPException(status_code=502, detail=f"OCR failed: {e}")
+        raise HTTPException(status_code=502, detail=_explain(e, "OCR failed"))
     parts = [b.text for b in (msg.content or []) if getattr(b, "type", None) == "text"]
     return {"text": "".join(parts).strip()}
 
@@ -326,7 +348,7 @@ async def extract_panel(fields: str = Form("[]"), image: UploadFile = File(...))
             ]}],
         )
     except Exception as e:
-        raise HTTPException(status_code=502, detail=f"Scan failed: {e}")
+        raise HTTPException(status_code=502, detail=_explain(e, "Scan failed"))
     text = "".join(b.text for b in (msg.content or []) if getattr(b, "type", None) == "text").strip()
     if text.startswith("```"):
         text = text.strip("`")
@@ -433,7 +455,7 @@ def chat(body: ChatIn):
     try:
         resp = client.messages.create(model=MODEL, max_tokens=3000, system=system, messages=msgs)
     except Exception as e:
-        raise HTTPException(status_code=502, detail=f"AI request failed: {e}")
+        raise HTTPException(status_code=502, detail=_explain(e))
     text = "".join(b.text for b in (resp.content or []) if getattr(b, "type", None) == "text").strip()
     return {"reply": text}
 
@@ -467,7 +489,7 @@ def chat_stream(body: ChatIn):
                     if chunk:
                         yield chunk
         except Exception as e:  # surface the error inside the stream so the UI can show it
-            yield f"\n\n(AI request failed: {e})"
+            yield f"\n\n({_explain(e)})"
 
     return StreamingResponse(
         gen(),
@@ -477,9 +499,24 @@ def chat_stream(body: ChatIn):
 
 
 @router.get("/api/ai/health")
-def ai_health():
-    return {"ai_configured": bool(os.environ.get("ANTHROPIC_API_KEY")), "model": MODEL,
-            "time": dt.datetime.utcnow().isoformat() + "Z"}
+def ai_health(check: int = 0):
+    """ai_configured = a key is set. With ?check=1, also make a 1-token call so the admin can see
+    whether the key actually WORKS (valid, has credit, model exists) — the answer to "why is OCR
+    failing?" without reading server logs. Sends no patient data."""
+    out = {"ai_configured": bool(os.environ.get("ANTHROPIC_API_KEY")), "model": MODEL,
+           "time": dt.datetime.utcnow().isoformat() + "Z"}
+    if check:
+        if not out["ai_configured"]:
+            out.update(ok=False, message="No ANTHROPIC_API_KEY set on the server.")
+            return out
+        try:
+            _client().messages.create(model=MODEL, max_tokens=1, messages=[{"role": "user", "content": "ping"}])
+            out.update(ok=True, message="AI key works.")
+        except HTTPException as he:
+            out.update(ok=False, message=he.detail)
+        except Exception as e:
+            out.update(ok=False, message=_explain(e))
+    return out
 
 
 # ----------------------------------------------------------------------- /literature
