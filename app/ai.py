@@ -524,7 +524,16 @@ def ai_health(check: int = 0):
         except HTTPException as he:
             out.update(ok=False, message=he.detail)
         except Exception as e:
-            out.update(ok=False, message=_explain(e))
+            # Raw provider error (status + type + message) for diagnosis. Anthropic's error
+            # body never echoes the key, so this is safe to show the admin.
+            body = getattr(e, "body", None)
+            err = body.get("error", {}) if isinstance(body, dict) else {}
+            out.update(ok=False, message=_explain(e), provider_error={
+                "status": getattr(e, "status_code", None),
+                "type": err.get("type") or type(e).__name__,
+                "detail": (err.get("message") or str(e))[:300],
+                "request_id": getattr(e, "request_id", None) or (body.get("request_id") if isinstance(body, dict) else None),
+            })
     return out
 
 
