@@ -185,6 +185,55 @@ def extract(body: ExtractIn):
     }
 
 
+# --------------------------------------------------------------------------- /structure
+# Generic "free-text clinical summary -> fields" extractor. Disease-neutral: the CLIENT supplies
+# the field schema (from a disease package); the server only enforces JSON-only output and
+# no-invention rules. The client validates every value again before showing it — this output
+# is a PROPOSAL the clinician reviews and applies, never written silently.
+STRUCTURE_SYSTEM = (
+    "You convert a de-identified neurology clinic summary into structured fields. "
+    "Return STRICT JSON only (no prose, no markdown fences) matching the schema you are given. "
+    "Rules: include a field ONLY if the summary states it explicitly; never guess, infer, or "
+    "calculate values that are not written; use the exact allowed codes listed in the schema; "
+    "copy numbers faithfully; omit unknown fields entirely (do not output null or empty strings). "
+    "Put any clinically relevant statement you could not map to a field into \"unplaced\" as short "
+    "phrases. Never include identifiers."
+)
+
+
+class StructureIn(BaseModel):
+    text: str = ""
+    schema_desc: str = ""
+    guidance: str = ""
+
+
+@router.post("/api/ai/structure")
+def structure(body: StructureIn):
+    text = (body.text or "").strip()
+    if not text:
+        return {"data": {}}
+    if len(text) > 12000 or len(body.schema_desc or "") > 8000:
+        raise HTTPException(status_code=413, detail="Summary too long — paste the relevant part only.")
+    user = (f"SCHEMA:\n{body.schema_desc}\n\n"
+            + (f"GUIDANCE:\n{body.guidance}\n\n" if body.guidance else "")
+            + f"SUMMARY:\n{text}\n\nReturn the JSON object.")
+    out = _complete(STRUCTURE_SYSTEM, user, max_tokens=1500)
+    cleaned = out.strip()
+    if cleaned.startswith("```"):
+        cleaned = cleaned.strip("`")
+        if cleaned.lower().startswith("json"):
+            cleaned = cleaned[4:]
+    try:
+        data = json.loads(cleaned)
+    except Exception:
+        start, end = cleaned.find("{"), cleaned.rfind("}")
+        try:
+            data = json.loads(cleaned[start:end + 1]) if start >= 0 and end > start else {}
+        except Exception:
+            raise HTTPException(status_code=502, detail="AI returned an unreadable answer — please try again.")
+    return {"data": data if isinstance(data, dict) else {}}
+
+
 # ------------------------------------------------------------------- /history-review
 # Drafts the history summary AND checks completeness: what important history points are not
 # yet documented, and what to ask to fill them. History only — never comments on exam/dx.
